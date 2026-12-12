@@ -51,7 +51,7 @@ winget install Git.Git Microsoft.VisualStudioCode Docker.DockerDesktop Python.Py
 ### Step 2 — Download (clone) the project in VS Code
 1. Open **VS Code**.
 2. Press **Ctrl+Shift+P** (Mac: **Cmd+Shift+P**), type **`Git: Clone`** and press Enter.
-3. Paste the repository URL, e.g. `https://github.com/<owner>/<repo>.git`.
+3. Paste the repository URL, `https://github.com/IshitaJoshi25/iip_airflow_metabase.git`.
    - For a **private** repository, VS Code asks you to sign in to GitHub. Click *Allow* and sign in through the browser.
 4. Choose a folder to save it in, e.g. *Desktop*.
 5. When VS Code asks **"Would you like to open the cloned repository?"**, click **Open**.
