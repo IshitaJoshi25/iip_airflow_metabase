@@ -1,0 +1,206 @@
+# Indian Industrial Production Analytics Platform - local development stack
+#   docker compose up -d --build     start everything
+#   docker compose down              stop (data is kept in named volumes)
+#   docker compose logs -f           follow logs
+
+x-airflow-common: &airflow-common
+  build: .
+  image: iip-airflow:2.10.5
+  env_file: .env
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@airflow-postgres:5432/${AIRFLOW_DB_NAME}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY}
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/iip/dags
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+    # Connection details the pipeline code uses (container-network host names)
+    WAREHOUSE_HOST: warehouse-postgres
+    WAREHOUSE_PORT: "5432"
+    MINIO_ENDPOINT: minio:9000
+    MINIO_SECURE: "false"
+    MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+    MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+    PYTHONPATH: /opt/iip
+    IIP_PROJECT_ROOT: /opt/iip
+  volumes:
+    - ./:/opt/iip
+    - ./logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  networks: [iip-net]
+  depends_on: &airflow-depends
+    airflow-postgres:
+      condition: service_healthy
+    warehouse-postgres:
+      condition: service_healthy
+    minio:
+      condition: service_healthy
+
+services:
+  # ---------------- Airflow metadata database ----------------
+  airflow-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${AIRFLOW_DB_USER}
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      POSTGRES_DB: ${AIRFLOW_DB_NAME}
+    volumes:
+      - airflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AIRFLOW_DB_USER} -d ${AIRFLOW_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [iip-net]
+    restart: unless-stopped
+
+  # ---------------- Data warehouse (silver + gold) ----------------
+  warehouse-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${WAREHOUSE_USER}
+      POSTGRES_PASSWORD: ${WAREHOUSE_PASSWORD}
+      POSTGRES_DB: ${WAREHOUSE_DB}
+    ports:
+      - "${WAREHOUSE_HOST_PORT:-5433}:5432"
+    volumes:
+      - warehouse-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${WAREHOUSE_USER} -d ${WAREHOUSE_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [iip-net]
+    restart: unless-stopped
+
+  # ---------------- MinIO data lake (S3 API :9000, web console :9001) ----------------
+  minio:
+    # MinIO stopped publishing free images (minio/minio on Docker Hub and quay.io are gone).
+    # pgsty/minio is a maintained community build of the same server, with the full web console.
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [iip-net]
+    restart: unless-stopped
+
+  # ---------------- One-off initialisation ----------------
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        airflow db migrate
+        airflow users create --role Admin \
+          --username "$${AIRFLOW_ADMIN_USER}" --password "$${AIRFLOW_ADMIN_PASSWORD}" \
+          --firstname Admin --lastname User --email admin@example.com || true
+        python /opt/iip/scripts/initialize_minio.py
+        python /opt/iip/scripts/initialize_database.py
+        echo "Initialisation complete"
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ---------------- Metabase BI (dashboards, http://localhost:3000) ----------------
+  # Metabase keeps its own settings, questions and dashboards in metabase-postgres.
+  # It reads the warehouse with the read-only metabase_reader login.
+  metabase-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${METABASE_DB_USER}
+      POSTGRES_PASSWORD: ${METABASE_DB_PASSWORD}
+      POSTGRES_DB: ${METABASE_DB_NAME}
+    volumes:
+      - metabase-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${METABASE_DB_USER} -d ${METABASE_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [iip-net]
+    restart: unless-stopped
+
+  metabase:
+    image: metabase/metabase:v0.65.9.3
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_HOST: metabase-postgres
+      MB_DB_PORT: "5432"
+      MB_DB_DBNAME: ${METABASE_DB_NAME}
+      MB_DB_USER: ${METABASE_DB_USER}
+      MB_DB_PASS: ${METABASE_DB_PASSWORD}
+      MB_ANON_TRACKING_ENABLED: "false"
+      MB_CHECK_FOR_UPDATES: "false"
+      JAVA_TIMEZONE: Asia/Kolkata
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail -s http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+    depends_on:
+      metabase-postgres:
+        condition: service_healthy
+      warehouse-postgres:
+        condition: service_healthy
+    networks: [iip-net]
+    restart: unless-stopped
+
+networks:
+  iip-net:
+    driver: bridge
+
+volumes:
+  airflow-db-data:
+  warehouse-db-data:
+  minio-data:
+  metabase-db-data:

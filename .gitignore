@@ -1,0 +1,27 @@
+# Secrets - never commit real credentials
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Airflow runtime output
+logs/*
+!logs/.gitkeep
+airflow.cfg
+airflow.db
+webserver_config.py
+standalone_admin_password.txt
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local raw data lake (built without Docker; synced to MinIO later)
+data_lake/

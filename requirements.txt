@@ -1,0 +1,9 @@
+# Pipeline dependencies installed on top of the official Airflow image.
+# Exact versions are pinned by Airflow's constraints file (see Dockerfile),
+# which guarantees they are mutually compatible with Airflow 2.10.5 / Python 3.11.
+requests
+pandas
+psycopg2-binary
+PyYAML
+minio>=7.2,<8
+pytest

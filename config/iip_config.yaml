@@ -1,0 +1,67 @@
+# ---------------------------------------------------------------------------
+# Pipeline configuration. Values here are defaults; environment variables
+# (see .env.example) and Airflow "Trigger DAG w/ config" JSON override them.
+# Every API fact below was verified against the live API and the official
+# OpenAPI spec: https://esankhyiki.mospi.gov.in/layout/swagger_user_iip.yaml
+# ---------------------------------------------------------------------------
+
+source:
+  system_name: MOSPI_ESANKHYIKI          # written into lineage columns for real data
+  mock_system_name: SYNTHETIC_MOCK       # used ONLY when IIP_USE_MOCK=true
+
+api:
+  base_url: https://api.mospi.gov.in
+  data_endpoint: /api/iip/getIIPData
+  base_year_endpoint: /api/iip/getIipBaseYear
+  page_limit: 200                 # API maximum; >200 returns HTTP 400
+  timeout_seconds: 60
+  max_retries: 4                  # retries for timeouts, 429 and 5xx
+  backoff_seconds: 2              # exponential: 2, 4, 8, 16 s
+  request_delay_seconds: 0.3      # politeness delay between calls (API is rate limited per IP)
+
+ingestion:
+  frequencies: [Monthly, Annually]
+  monthly:
+    mode: incremental             # incremental | backfill | explicit
+    lookback_months: 6            # incremental: re-fetch recent months (MoSPI revises recent data)
+    backfill_start_year: 1994     # first year with monthly data (1993-94 base series)
+    years: []                     # explicit mode only, e.g. [2024, 2025]
+    months: []                    # explicit mode only, 1-12; empty = all months
+  annual:
+    mode: incremental
+    lookback_years: 2
+    backfill_start_fy: "1994-95"
+    financial_years: []           # explicit mode only, e.g. ["2023-24"]
+  base_years: []                  # empty = all base years
+  skip_unchanged: true            # do not store a new raw copy if content is byte-identical to the last one
+
+storage:
+  bucket: iip-data-lake
+  raw_prefix: raw/iip
+  mock_raw_prefix: raw/iip_mock   # synthetic data is kept physically separate
+  staging_prefix: staging
+  reference_prefix: reference/iip
+
+quality:
+  max_rejected_ratio: 0.05              # DAG 2 fails if more than 5% of records are rejected
+  record_count_drop_threshold_pct: 20   # warn if a partition shrinks by more than this vs previous ingestion
+  valid_frequencies: [Monthly, Annually]
+  valid_index_types: [General, Sectoral, Use-based category]
+  fallback_base_years: ["1993-94", "2004-05", "2011-12", "2022-23"]
+  # Documented year coverage per base year (from the OpenAPI spec)
+  base_year_ranges:
+    "1993-94": {monthly: [1994, 2011], annual: ["1994-95", "2010-11"]}
+    "2004-05": {monthly: [2005, 2017], annual: ["2005-06", "2016-17"]}
+    "2011-12": {monthly: [2012, 2026], annual: ["2012-13", "2025-26"]}
+    "2022-23": {monthly: [2023, 2026], annual: ["2023-24", "2025-26"]}
+
+transformation:
+  version: "1.0.0"
+  # Source category labels changed between base years; map them to one sector name.
+  sector_groups:
+    "Mining": Mining
+    "Mining & Quarrying": Mining
+    "Manufacturing": Manufacturing
+    "Electricity": Electricity
+    "Electricity & Gas Supply": Electricity
+    "Water Supply, Sewerage & Waste Management": Water Supply & Waste Management

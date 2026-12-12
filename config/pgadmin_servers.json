@@ -1,0 +1,13 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "IIP Warehouse (Docker)",
+      "Group": "Servers",
+      "Host": "localhost",
+      "Port": 5433,
+      "MaintenanceDB": "iip_warehouse",
+      "Username": "iip_user",
+      "SSLMode": "prefer"
+    }
+  }
+}
